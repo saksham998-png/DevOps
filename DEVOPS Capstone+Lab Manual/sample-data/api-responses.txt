@@ -1,0 +1,38 @@
+GET /health -> 200
+{"status":"ok"}
+
+GET /ready -> 200
+{"status":"ready"}
+
+GET /version -> 200
+{"color":"blue","version":"v1"}
+
+GET /api/books -> 200
+[{"author":"Silberschatz","available":true,"id":1,"issued_to":null,"title":"Operating System Concepts"},{"author":"Andrew S. Tanenbaum","available":true,"id":2,"issued_to":null,"title":"Computer Networks"},{"author":"Yashavant Kanetkar","available":true,"id":3,"issued_to":null,"title":"Let Us C"},{"author":"Korth","available":true,"id":4,"issued_to":null,"title":"Database System Concepts"},{"autho
+
+POST /api/books -> 201
+{"author":"Google","available":true,"id":9,"issued_to":null,"title":"Site Reliability Engineering"}
+
+POST /api/books -> 400
+{"error":"title and author are required"}
+
+POST /api/books/1/issue -> 200
+{"author":"Silberschatz","available":false,"id":1,"issued_to":"Rahul Sharma","title":"Operating System Concepts"}
+
+POST /api/books/1/issue -> 409
+{"error":"book is already issued"}
+
+POST /api/books/3/issue -> 200
+{"author":"Yashavant Kanetkar","available":false,"id":3,"issued_to":"Aman Gupta","title":"Let Us C"}
+
+POST /api/books/1/return -> 200
+{"author":"Silberschatz","available":true,"id":1,"issued_to":null,"title":"Operating System Concepts"}
+
+GET /api/books/1 -> 200
+{"author":"Silberschatz","available":true,"id":1,"issued_to":null,"title":"Operating System Concepts"}
+
+GET /api/books/50 -> 404
+{"error":"book not found"}
+
+DELETE /api/books/9 -> 204
+

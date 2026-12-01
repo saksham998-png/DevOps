@@ -1,0 +1,362 @@
+# End-to-end test of the platform on GitHub runners:
+#  - kubernetes (kind): deploy, blue-green switch, rollback, self healing, backup + restore
+#  - docker compose: prometheus, grafana, loki with real traffic + screenshots
+#  - terraform validate and ansible syntax check
+# All outputs are saved to docs/evidence/ in the repo.
+name: Deploy Test
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# "shell: bash" turns on pipefail, so a failed check inside "{ ... } | tee" fails the step
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  kubernetes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: bookshelf
+
+      - name: Build v1 and v2 images
+        run: |
+          IMAGE=$(grep -m1 'image: .*bookshelf' k8s/03-app-blue.yaml | awk '{print $2}' | cut -d: -f1)
+          echo "IMAGE=$IMAGE" >> $GITHUB_ENV
+          docker build -q --build-arg APP_VERSION=v1 -t $IMAGE:v1 .
+          docker build -q --build-arg APP_VERSION=v2 -t $IMAGE:v2 .
+          kind load docker-image $IMAGE:v1 $IMAGE:v2 --name bookshelf
+          mkdir -p evidence
+          docker images | grep -E "REPOSITORY|bookshelf" | tee evidence/docker-images.txt
+
+      - name: Deploy all manifests
+        run: |
+          {
+          echo '$ kubectl apply -f k8s/'
+          kubectl apply -f k8s/00-namespace.yaml
+          kubectl -n bookshelf create secret generic bookshelf-db \
+            --from-literal=DB_USER=bookshelf --from-literal=DB_PASSWORD=$(openssl rand -hex 12)
+          kubectl apply -f k8s/
+          kubectl -n bookshelf rollout status deploy/postgres --timeout=180s
+          kubectl -n bookshelf rollout status deploy/bookshelf-blue --timeout=240s
+          kubectl -n bookshelf rollout status deploy/bookshelf-green --timeout=240s
+          echo
+          echo '$ kubectl -n bookshelf get all'
+          kubectl -n bookshelf get all
+          echo
+          echo '$ kubectl -n bookshelf get pvc,cronjob,networkpolicy,resourcequota'
+          kubectl -n bookshelf get pvc,cronjob,networkpolicy,resourcequota
+          } 2>&1 | tee evidence/k8s-deploy.txt
+
+      - name: Debug on failure
+        if: failure()
+        run: |
+          kubectl -n bookshelf get pods -o wide || true
+          kubectl -n bookshelf describe pods || true
+          kubectl -n bookshelf logs deploy/postgres --tail=50 || true
+          kubectl -n bookshelf logs deploy/bookshelf-blue --all-containers --tail=50 || true
+
+      - name: Blue-green deployment and rollback
+        run: |
+          chmod +x scripts/*.sh
+          pf() { pkill -f port-forward || true; kubectl -n bookshelf port-forward svc/$1 $2:80 >/dev/null 2>&1 & sleep 5; }
+          {
+          pf bookshelf 8080
+          echo '$ curl localhost:8080/version      (live service before deploy)'
+          curl -s localhost:8080/version; echo; echo
+
+          echo "\$ ./scripts/deploy.sh $IMAGE:v2"
+          ./scripts/deploy.sh $IMAGE:v2
+          echo
+
+          pf bookshelf-preview 8081
+          echo '$ ./scripts/smoke_test.sh http://localhost:8081      (preview service)'
+          ./scripts/smoke_test.sh http://localhost:8081
+          echo
+
+          echo '$ ./scripts/switch.sh'
+          ./scripts/switch.sh
+          pf bookshelf 8080
+          echo '$ curl localhost:8080/version      (live service after switch)'
+          curl -s localhost:8080/version | tee /tmp/v; echo
+          grep -q '"v2"' /tmp/v
+          ./scripts/smoke_test.sh http://localhost:8080
+          echo
+
+          echo '$ ./scripts/rollback.sh'
+          ./scripts/rollback.sh
+          pf bookshelf 8080
+          echo '$ curl localhost:8080/version      (live service after rollback)'
+          curl -s localhost:8080/version | tee /tmp/v; echo
+          grep -q '"v1"' /tmp/v
+          echo
+          echo '$ kubectl -n bookshelf rollout history deployment/bookshelf-green'
+          kubectl -n bookshelf rollout history deployment/bookshelf-green
+          echo '$ kubectl -n bookshelf get svc bookshelf bookshelf-preview -o wide'
+          kubectl -n bookshelf get svc bookshelf bookshelf-preview -o wide
+          } 2>&1 | tee evidence/blue-green.txt
+
+      - name: Failed rollout is undone automatically
+        continue-on-error: true
+        run: |
+          {
+          echo "\$ ./scripts/deploy.sh $IMAGE:does-not-exist"
+          if ./scripts/deploy.sh $IMAGE:does-not-exist; then echo "UNEXPECTED: deploy passed"; exit 1; fi
+          echo
+          echo '$ kubectl -n bookshelf get svc bookshelf -o jsonpath={.spec.selector.version}   (live colour)'
+          kubectl -n bookshelf get svc bookshelf -o jsonpath='{.spec.selector.version}'; echo
+          echo '$ kubectl -n bookshelf get deploy'
+          kubectl -n bookshelf get deploy
+          } 2>&1 | tee evidence/failed-rollout.txt
+
+      - name: Self healing
+        run: |
+          {
+          POD=$(kubectl -n bookshelf get pod -l version=blue -o jsonpath='{.items[0].metadata.name}')
+          echo "\$ kubectl -n bookshelf delete pod $POD"
+          kubectl -n bookshelf delete pod $POD
+          kubectl -n bookshelf rollout status deploy/bookshelf-blue --timeout=120s
+          echo '$ kubectl -n bookshelf get pods -l app=bookshelf'
+          kubectl -n bookshelf get pods -l app=bookshelf
+          } 2>&1 | tee evidence/self-healing.txt
+
+      - name: Backup and restore
+        run: |
+          pf() { pkill -f port-forward || true; kubectl -n bookshelf port-forward svc/$1 $2:80 >/dev/null 2>&1 & sleep 5; }
+          count() { curl -s localhost:8080/api/books | grep -o '"id"' | wc -l; }
+          {
+          echo '$ kubectl -n bookshelf create job manual-backup --from=cronjob/db-backup'
+          kubectl -n bookshelf create job manual-backup --from=cronjob/db-backup
+          kubectl -n bookshelf wait --for=condition=complete job/manual-backup --timeout=180s
+          echo '$ kubectl -n bookshelf logs job/manual-backup'
+          kubectl -n bookshelf logs job/manual-backup
+          echo
+
+          echo '$ ./scripts/backup.sh'
+          ./scripts/backup.sh
+          pf bookshelf 8080
+          echo "books before: $(count)"
+          echo '$ curl -X DELETE localhost:8080/api/books/1'
+          curl -s -o /dev/null -w "HTTP %{http_code}\n" -X DELETE localhost:8080/api/books/1
+          echo "books after delete: $(count)"
+          echo
+
+          echo '$ ./scripts/restore.sh backups/<file>.sql'
+          ./scripts/restore.sh $(ls backups/*.sql | head -1)
+          kubectl -n bookshelf rollout status deploy/bookshelf-blue --timeout=180s
+          kubectl -n bookshelf rollout status deploy/bookshelf-green --timeout=180s
+          pf bookshelf 8080
+          echo "books after restore: $(count)"
+          echo '$ curl localhost:8080/api/books/1'
+          curl -s localhost:8080/api/books/1; echo
+          } 2>&1 | tee evidence/backup-restore.txt
+          curl -sf localhost:8080/api/books/1 > /dev/null
+
+      - name: Autoscaling (HPA) under load
+        continue-on-error: true
+        run: |
+          kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+          kubectl -n kube-system patch deployment metrics-server --type=json \
+            -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+          kubectl -n kube-system rollout status deployment/metrics-server --timeout=120s
+          cat <<'EOF' | kubectl apply -f -
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: load-gen
+            namespace: bookshelf
+          spec:
+            replicas: 4
+            selector:
+              matchLabels: {app: load-gen}
+            template:
+              metadata:
+                labels: {app: load-gen}
+              spec:
+                containers:
+                  - name: load
+                    image: busybox:1.36
+                    command: ["sh", "-c", "while true; do wget -q -O- http://bookshelf/api/books > /dev/null; done"]
+                    resources:
+                      requests: {cpu: 50m, memory: 32Mi}
+                      limits: {cpu: 200m, memory: 64Mi}
+          EOF
+          {
+          echo '$ kubectl -n bookshelf get hpa   (before load)'
+          kubectl -n bookshelf get hpa
+          echo
+          echo '... load generator running (4 pods calling /api/books in a loop) ...'
+          for i in $(seq 1 30); do
+            sleep 10
+            R=$(kubectl -n bookshelf get hpa bookshelf-blue -o jsonpath='{.status.desiredReplicas}')
+            [ "${R:-0}" -gt 2 ] && break
+          done
+          sleep 20
+          echo '$ kubectl -n bookshelf get hpa   (under load)'
+          kubectl -n bookshelf get hpa
+          echo
+          echo '$ kubectl -n bookshelf top pods'
+          kubectl -n bookshelf top pods || true
+          echo
+          echo '$ kubectl -n bookshelf get pods -l version=blue'
+          kubectl -n bookshelf get pods -l version=blue
+          } 2>&1 | tee evidence/autoscaling.txt
+          kubectl -n bookshelf delete deploy load-gen
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence-k8s
+          path: evidence/
+
+  monitoring:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start docker compose stack
+        run: |
+          cp .env.example .env
+          docker compose up -d --build
+          for i in $(seq 1 40); do curl -sf localhost:5000/health && break; sleep 3; done
+          mkdir -p evidence
+          { echo '$ docker compose ps'; docker compose ps; } | tee evidence/compose-ps.txt
+
+      - name: Send traffic to the app
+        run: |
+          for i in $(seq 1 200); do
+            curl -s localhost:5000/api/books > /dev/null
+            curl -s localhost:5000/api/books/999 > /dev/null
+            curl -s -X POST localhost:5000/api/books/2/issue -H "Content-Type: application/json" -d '{"student":"Test"}' > /dev/null
+            curl -s -X POST localhost:5000/api/books/2/issue -H "Content-Type: application/json" -d '{"student":"Test2"}' > /dev/null
+            curl -s -X POST localhost:5000/api/books/2/return > /dev/null
+            sleep 0.4
+          done
+
+      - name: Check prometheus, grafana and loki
+        run: |
+          {
+          echo '$ curl localhost:9090/api/v1/targets   (prometheus scrape targets)'
+          curl -s localhost:9090/api/v1/targets | jq -r '.data.activeTargets[] | "\(.labels.job)\t\(.scrapeUrl)\t\(.health)"'
+          echo
+          echo '$ promql: sum(rate(http_requests_total[1m])) by (path)'
+          curl -s localhost:9090/api/v1/query --data-urlencode 'query=sum(rate(http_requests_total[1m])) by (path)' | jq -r '.data.result[] | "\(.metric.path)\t\(.value[1]) req/s"'
+          echo
+          echo '$ promql: bookshelf_books_issued'
+          curl -s localhost:9090/api/v1/query --data-urlencode 'query=bookshelf_books_issued' | jq -r '.data.result[] | .value[1]'
+          echo
+          echo '$ curl localhost:9090/api/v1/rules   (alert rules loaded)'
+          curl -s localhost:9090/api/v1/rules | jq -r '.data.groups[].rules[] | "\(.name)\t\(.health)\t\(.state)"'
+          echo
+          echo '$ curl localhost:3000/api/health   (grafana)'
+          curl -s localhost:3000/api/health; echo
+          echo
+          echo '$ logcli: {app="bookshelf"} | json | level="WARNING"   (loki, last 5)'
+          curl -s -G localhost:3100/loki/api/v1/query_range \
+            --data-urlencode 'query={app="bookshelf"} | json | level="WARNING"' \
+            --data-urlencode 'limit=5' | jq -r '.data.result[].values[][1]' | head -5
+          } 2>&1 | tee evidence/monitoring.txt
+
+      - name: Take screenshots
+        run: |
+          mkdir -p evidence
+          shot() { google-chrome --headless=new --no-sandbox --disable-gpu --hide-scrollbars \
+                     --window-size=$3 --virtual-time-budget=20000 --screenshot=evidence/$1 "$2" || true; }
+          shot grafana-dashboard.png "http://localhost:3000/d/bookshelf/bookshelf-overview?orgId=1&kiosk&from=now-15m&to=now" 1600,1000
+          shot prometheus-targets.png "http://localhost:9090/targets" 1400,600
+          shot prometheus-graph.png "http://localhost:9090/graph?g0.expr=sum(rate(http_requests_total%5B1m%5D))%20by%20(path)&g0.tab=0&g0.range_input=15m" 1400,800
+          ls -la evidence
+
+      - name: Alert test (stop the app, BookshelfDown should fire)
+        continue-on-error: true
+        run: |
+          {
+          echo '$ docker compose stop app'
+          docker compose stop app
+          echo '... waiting for the alert (rule has for: 1m) ...'
+          for i in $(seq 1 18); do
+            sleep 10
+            S=$(curl -s localhost:9090/api/v1/alerts | jq -r '.data.alerts[] | select(.labels.alertname=="BookshelfDown") | .state')
+            [ "$S" = "firing" ] && break
+          done
+          echo '$ curl localhost:9090/api/v1/alerts'
+          curl -s localhost:9090/api/v1/alerts | jq -r '.data.alerts[] | "\(.labels.alertname)\t\(.labels.severity)\t\(.state)\tsince \(.activeAt)"'
+          } 2>&1 | tee evidence/alert-test.txt
+          google-chrome --headless=new --no-sandbox --disable-gpu --hide-scrollbars --window-size=1400,700 \
+            --virtual-time-budget=20000 --screenshot=evidence/prometheus-alerts.png "http://localhost:9090/alerts" || true
+          docker compose start app
+
+      - name: Stop stack
+        if: always()
+        run: docker compose logs app | tail -20; docker compose down -v
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence-monitoring
+          path: evidence/
+
+  iac-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+
+      - name: Terraform validate
+        run: |
+          mkdir -p evidence
+          cd terraform
+          {
+          echo '$ terraform init -backend=false'
+          terraform init -backend=false -no-color
+          echo '$ terraform validate'
+          terraform validate -no-color
+          } 2>&1 | tee ../evidence/terraform-validate.txt
+
+      - name: Ansible syntax check
+        run: |
+          pip install -q ansible-core
+          cp ansible/inventory.ini.example ansible/inventory.ini
+          cd ansible
+          {
+          echo '$ ansible-playbook -i inventory.ini setup-server.yml --syntax-check'
+          ansible-playbook -i inventory.ini setup-server.yml --syntax-check
+          echo '$ ansible-playbook -i inventory.ini setup-server.yml --list-tasks'
+          ansible-playbook -i inventory.ini setup-server.yml --list-tasks
+          } 2>&1 | tee ../evidence/ansible-check.txt
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence-iac
+          path: evidence/
+
+  save-evidence:
+    needs: [kubernetes, monitoring, iac-check]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: docs/evidence
+          merge-multiple: true
+      - name: Commit evidence
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add docs/evidence
+          git commit -m "ci: update deployment evidence [skip ci]" || exit 0
+          git pull --rebase
+          git push

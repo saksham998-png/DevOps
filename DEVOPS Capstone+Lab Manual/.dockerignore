@@ -1,0 +1,16 @@
+.git
+.github
+**/__pycache__
+**/*.pyc
+**/*.db
+app/tests
+docs
+k8s
+terraform
+ansible
+monitoring
+logging
+sample-data
+scripts
+venv
+.venv

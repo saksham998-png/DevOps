@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bookshelf
+  labels:
+    project: capstone
+---
+# limit how much the namespace can use
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: bookshelf-quota
+  namespace: bookshelf
+spec:
+  hard:
+    requests.cpu: "2"
+    requests.memory: 2Gi
+    limits.cpu: "4"
+    limits.memory: 4Gi
+    pods: "20"

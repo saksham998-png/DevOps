@@ -1,0 +1,79 @@
+# daily database backup at 1:00 AM, keeps the last 7 dump files
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: db-backups
+  namespace: bookshelf
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: db-backup
+  namespace: bookshelf
+spec:
+  schedule: "0 1 * * *"
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            role: backup
+        spec:
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 70
+            fsGroup: 70
+          containers:
+            - name: pg-dump
+              image: postgres:16-alpine
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              env:
+                - name: PGHOST
+                  value: postgres
+                - name: PGDATABASE
+                  value: bookshelf
+                - name: PGUSER
+                  valueFrom:
+                    secretKeyRef:
+                      name: bookshelf-db
+                      key: DB_USER
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: bookshelf-db
+                      key: DB_PASSWORD
+              command:
+                - sh
+                - -c
+                - |
+                  FILE=/backup/bookshelf-$(date +%Y%m%d-%H%M).sql
+                  pg_dump > $FILE && echo "backup saved to $FILE"
+                  ls -1t /backup/*.sql | tail -n +8 | xargs -r rm -f
+                  ls -lh /backup
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  cpu: 200m
+                  memory: 128Mi
+              volumeMounts:
+                - name: backups
+                  mountPath: /backup
+          volumes:
+            - name: backups
+              persistentVolumeClaim:
+                claimName: db-backups

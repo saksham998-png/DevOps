@@ -1,0 +1,27 @@
+# helm values for grafana/loki-stack (loki + promtail)
+# helm install loki grafana/loki-stack -n logging --create-namespace -f logging/loki-values.yaml
+loki:
+  enabled: true
+  persistence:
+    enabled: true
+    size: 2Gi
+  config:
+    table_manager:
+      retention_deletes_enabled: true
+      retention_period: 168h   # keep logs for 7 days
+
+promtail:
+  enabled: true
+  config:
+    snippets:
+      # app writes json logs, so pull out level as a label
+      pipelineStages:
+        - cri: {}
+        - json:
+            expressions:
+              level: level
+        - labels:
+            level:
+
+grafana:
+  enabled: false   # we use the grafana from kube-prometheus-stack

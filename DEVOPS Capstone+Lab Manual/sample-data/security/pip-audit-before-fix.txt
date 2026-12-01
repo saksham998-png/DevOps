@@ -1,0 +1,6 @@
+$ pip-audit -r app/requirements.txt
+Found 2 known vulnerabilities in 1 package
+Name  Version ID              Fix Versions
+----- ------- --------------- ------------
+flask 3.1.2   PYSEC-2026-2151 3.1.3
+flask 3.1.2   PYSEC-2026-2151 3.1.3

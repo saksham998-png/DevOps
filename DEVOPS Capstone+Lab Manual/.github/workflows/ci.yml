@@ -1,0 +1,76 @@
+# CI on GitHub - runs on every push and pull request.
+# The full CD (deploy + blue-green switch) is done by the Jenkinsfile.
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: pip install -r app/requirements-dev.txt
+
+      - name: Lint
+        run: flake8 --max-line-length=120 app --exclude=app/tests
+
+      - name: Unit tests
+        run: pytest -v --cov=app --cov-report=term
+
+      - name: Bandit (SAST)
+        run: bandit -r app -x app/tests -ll
+
+      - name: pip-audit (dependencies)
+        run: pip-audit -r app/requirements.txt
+
+  secrets-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: [test]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build --build-arg APP_VERSION=ci-${{ github.run_number }} -t bookshelf:ci .
+
+      - name: Run container and check health
+        run: |
+          docker run -d --name bs -p 5000:5000 -e DATABASE_URL=sqlite:////tmp/test.db bookshelf:ci
+          sleep 8
+          curl -f http://localhost:5000/health
+          curl -f http://localhost:5000/api/books
+
+      - name: Trivy image scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: bookshelf:ci
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Trivy config scan (k8s, terraform, Dockerfile)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: config
+          scan-ref: .
+          severity: CRITICAL
+          exit-code: "1"

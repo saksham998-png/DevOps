@@ -1,0 +1,5 @@
+# copy to terraform.tfvars and fill in
+region        = "ap-south-1"
+instance_type = "t3.large"
+key_name      = "bookshelf-key"
+my_ip         = "49.36.10.20/32"

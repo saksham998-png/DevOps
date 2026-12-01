@@ -1,0 +1,10 @@
+[
+  {"title": "Operating System Concepts", "author": "Silberschatz"},
+  {"title": "Computer Networks", "author": "Andrew S. Tanenbaum"},
+  {"title": "Let Us C", "author": "Yashavant Kanetkar"},
+  {"title": "Database System Concepts", "author": "Korth"},
+  {"title": "The Pragmatic Programmer", "author": "Hunt and Thomas"},
+  {"title": "Clean Code", "author": "Robert C. Martin"},
+  {"title": "Introduction to Algorithms", "author": "Cormen"},
+  {"title": "Kubernetes Up and Running", "author": "Burns and Beda"}
+]

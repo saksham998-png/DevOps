@@ -1,0 +1,138 @@
+# Configures the EC2 server created by terraform:
+# docker, k3s (kubernetes), helm, jenkins, trivy and gitleaks
+#
+# run:  ansible-playbook -i inventory.ini setup-server.yml
+# dry run:  ansible-playbook -i inventory.ini setup-server.yml --check
+
+- name: Setup BookShelf server
+  hosts: bookshelf
+  become: true
+  vars_files:
+    - vars.yml
+
+  tasks:
+    - name: Install base packages
+      apt:
+        name: [curl, git, unzip, python3, python3-venv, python3-pip, openjdk-17-jre, ca-certificates]
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    # ---------- docker ----------
+    - name: Install docker
+      apt:
+        name: docker.io
+        state: present
+
+    - name: Docker log rotation config
+      template:
+        src: templates/daemon.json.j2
+        dest: /etc/docker/daemon.json
+        mode: "0644"
+      notify: restart docker
+
+    - name: Start docker
+      service:
+        name: docker
+        state: started
+        enabled: true
+
+    # ---------- k3s ----------
+    - name: Install k3s
+      shell: curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION={{ k3s_version }} sh -s - --write-kubeconfig-mode 644
+      args:
+        creates: /usr/local/bin/k3s
+
+    - name: Wait for the node to be ready
+      command: k3s kubectl wait --for=condition=Ready node --all --timeout=120s
+      changed_when: false
+
+    # ---------- helm ----------
+    - name: Install helm
+      unarchive:
+        src: https://get.helm.sh/helm-{{ helm_version }}-linux-amd64.tar.gz
+        dest: /tmp
+        remote_src: true
+        creates: /usr/local/bin/helm
+
+    - name: Copy helm binary
+      copy:
+        src: /tmp/linux-amd64/helm
+        dest: /usr/local/bin/helm
+        mode: "0755"
+        remote_src: true
+      when: not ansible_check_mode
+
+    # ---------- security tools ----------
+    - name: Install trivy
+      apt:
+        deb: https://github.com/aquasecurity/trivy/releases/download/v{{ trivy_version }}/trivy_{{ trivy_version }}_Linux-64bit.deb
+        state: present
+
+    - name: Install gitleaks
+      unarchive:
+        src: https://github.com/gitleaks/gitleaks/releases/download/v{{ gitleaks_version }}/gitleaks_{{ gitleaks_version }}_linux_x64.tar.gz
+        dest: /usr/local/bin
+        remote_src: true
+        creates: /usr/local/bin/gitleaks
+
+    # ---------- jenkins ----------
+    - name: Add jenkins key
+      get_url:
+        url: https://pkg.jenkins.io/debian-stable/jenkins.io-2023.key
+        dest: /usr/share/keyrings/jenkins-keyring.asc
+        mode: "0644"
+
+    - name: Add jenkins repo
+      apt_repository:
+        repo: "deb [signed-by=/usr/share/keyrings/jenkins-keyring.asc] https://pkg.jenkins.io/debian-stable binary/"
+        state: present
+        filename: jenkins
+
+    - name: Install jenkins
+      apt:
+        name: jenkins
+        state: present
+        update_cache: true
+
+    - name: Let jenkins use docker
+      user:
+        name: "{{ jenkins_user }}"
+        groups: docker
+        append: true
+      notify: restart jenkins
+
+    - name: Give jenkins the kubeconfig
+      copy:
+        src: /etc/rancher/k3s/k3s.yaml
+        dest: /var/lib/jenkins/kubeconfig
+        owner: "{{ jenkins_user }}"
+        mode: "0600"
+        remote_src: true
+
+    - name: Start jenkins
+      service:
+        name: jenkins
+        state: started
+        enabled: true
+
+    - name: Read jenkins initial admin password
+      command: cat /var/lib/jenkins/secrets/initialAdminPassword
+      register: jenkins_pass
+      changed_when: false
+      failed_when: false
+
+    - name: Show jenkins password
+      debug:
+        msg: "Jenkins first login password: {{ jenkins_pass.stdout | default('already set up') }}"
+
+  handlers:
+    - name: restart docker
+      service:
+        name: docker
+        state: restarted
+
+    - name: restart jenkins
+      service:
+        name: jenkins
+        state: restarted

@@ -1,0 +1,26 @@
+__pycache__/
+*.pyc
+*.db
+.pytest_cache/
+.coverage
+coverage.xml
+venv/
+.venv/
+.env
+
+# terraform
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.backup
+terraform/terraform.tfvars
+terraform/.terraform.lock.hcl
+
+# ansible
+ansible/inventory.ini
+
+# real secrets never go in git
+k8s/secret.yaml
+*.pem
+
+# local db dumps from scripts/backup.sh
+backups/

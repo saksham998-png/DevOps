@@ -1,0 +1,19 @@
+# used with kube-prometheus-stack (helm). Tells prometheus to scrape
+# every service in the bookshelf namespace that has label app=bookshelf
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: bookshelf
+  namespace: monitoring
+  labels:
+    release: monitoring
+spec:
+  namespaceSelector:
+    matchNames: ["bookshelf"]
+  selector:
+    matchLabels:
+      app: bookshelf
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s

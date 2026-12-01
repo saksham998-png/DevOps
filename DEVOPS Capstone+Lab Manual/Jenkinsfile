@@ -1,0 +1,171 @@
+// CI/CD pipeline for BookShelf
+// Jenkins agent needs: python3, docker, kubectl (pointing to the cluster), trivy, gitleaks
+// Credentials to add in Jenkins:
+//   dockerhub      -> username/password for Docker Hub
+//   kubeconfig     -> secret file with the cluster kubeconfig
+
+pipeline {
+    agent any
+
+    environment {
+        IMAGE_NAME = "yourdockerhubuser/bookshelf"
+        IMAGE_TAG  = "v${BUILD_NUMBER}"
+        KUBECONFIG = credentials('kubeconfig')
+    }
+
+    options {
+        timestamps()
+        timeout(time: 30, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '15'))
+    }
+
+    triggers {
+        // github webhook is the main trigger, polling is only a backup
+        pollSCM('H/15 * * * *')
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+                sh 'git log -1 --oneline'
+            }
+        }
+
+        stage('Install') {
+            steps {
+                sh '''
+                    python3 -m venv venv
+                    . venv/bin/activate
+                    pip install -q -r app/requirements-dev.txt
+                '''
+            }
+        }
+
+        stage('Lint and Test') {
+            parallel {
+                stage('Lint') {
+                    steps {
+                        sh '. venv/bin/activate && flake8 --max-line-length=120 app --exclude=app/tests'
+                    }
+                }
+                stage('Unit Tests') {
+                    steps {
+                        sh '. venv/bin/activate && pytest --junitxml=test-results.xml --cov=app --cov-report=xml'
+                    }
+                    post {
+                        always { junit 'test-results.xml' }
+                    }
+                }
+            }
+        }
+
+        stage('Security Scans') {
+            parallel {
+                stage('Secrets (gitleaks)') {
+                    steps { sh 'gitleaks detect --source . --no-banner -v' }
+                }
+                stage('SAST (bandit)') {
+                    steps { sh '. venv/bin/activate && bandit -r app -x app/tests -ll' }
+                }
+                stage('Dependencies (pip-audit)') {
+                    steps { sh '. venv/bin/activate && pip-audit -r app/requirements.txt' }
+                }
+                stage('IaC (trivy config)') {
+                    steps { sh 'trivy config --severity CRITICAL --exit-code 1 .' }
+                }
+            }
+        }
+
+        stage('Build Image') {
+            steps {
+                sh 'docker build --build-arg APP_VERSION=${IMAGE_TAG} -t ${IMAGE_NAME}:${IMAGE_TAG} .'
+            }
+        }
+
+        stage('Image Scan (trivy)') {
+            steps {
+                // build fails if any CRITICAL vulnerability has a fix available
+                sh 'trivy image --severity CRITICAL --ignore-unfixed --exit-code 1 ${IMAGE_NAME}:${IMAGE_TAG}'
+            }
+        }
+
+        stage('Push Image') {
+            when { branch 'main' }
+            steps {
+                withCredentials([usernamePassword(credentialsId: 'dockerhub', usernameVariable: 'DH_USER', passwordVariable: 'DH_PASS')]) {
+                    sh '''
+                        echo "$DH_PASS" | docker login -u "$DH_USER" --password-stdin
+                        docker push ${IMAGE_NAME}:${IMAGE_TAG}
+                        docker tag ${IMAGE_NAME}:${IMAGE_TAG} ${IMAGE_NAME}:latest
+                        docker push ${IMAGE_NAME}:latest
+                    '''
+                }
+            }
+        }
+
+        stage('Deploy to Idle Colour') {
+            when { branch 'main' }
+            steps {
+                sh 'chmod +x scripts/*.sh && ./scripts/deploy.sh ${IMAGE_NAME}:${IMAGE_TAG}'
+            }
+        }
+
+        stage('Smoke Test (preview)') {
+            when { branch 'main' }
+            steps {
+                script {
+                    def nodeIp = sh(script: "kubectl get nodes -o jsonpath='{.items[0].status.addresses[0].address}'", returnStdout: true).trim()
+                    sh "./scripts/smoke_test.sh http://${nodeIp}:30081"
+                }
+            }
+        }
+
+        stage('Approve Production') {
+            when { branch 'main' }
+            steps {
+                timeout(time: 15, unit: 'MINUTES') {
+                    input message: "Switch live traffic to ${IMAGE_TAG}?", ok: 'Switch'
+                }
+            }
+        }
+
+        stage('Switch Traffic') {
+            when { branch 'main' }
+            steps {
+                sh './scripts/switch.sh'
+            }
+        }
+
+        stage('Verify Live') {
+            when { branch 'main' }
+            steps {
+                script {
+                    def nodeIp = sh(script: "kubectl get nodes -o jsonpath='{.items[0].status.addresses[0].address}'", returnStdout: true).trim()
+                    try {
+                        sh "sleep 10 && ./scripts/smoke_test.sh http://${nodeIp}:30080"
+                    } catch (err) {
+                        echo 'live check failed - rolling back'
+                        sh './scripts/rollback.sh'
+                        error('deployment rolled back')
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "Build ${IMAGE_TAG} finished successfully"
+        }
+        failure {
+            mail to: 'team@example.com',
+                 subject: "FAILED: ${env.JOB_NAME} #${env.BUILD_NUMBER}",
+                 body: "Pipeline failed. Check ${env.BUILD_URL}console"
+        }
+        always {
+            sh 'docker image prune -f || true'
+            cleanWs()
+        }
+    }
+}

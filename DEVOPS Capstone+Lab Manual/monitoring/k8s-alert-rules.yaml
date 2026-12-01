@@ -1,0 +1,41 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: bookshelf-alerts
+  namespace: monitoring
+  labels:
+    release: monitoring
+spec:
+  groups:
+    - name: bookshelf
+      rules:
+        - alert: BookshelfDown
+          expr: sum(up{namespace="bookshelf", service="bookshelf"}) == 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "No BookShelf pod is serving traffic"
+        - alert: HighErrorRate
+          expr: |
+            sum(rate(http_requests_total{namespace="bookshelf", status=~"5.."}[5m]))
+              / sum(rate(http_requests_total{namespace="bookshelf"}[5m])) * 100 > 5
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Error rate above 5%"
+        - alert: HighLatency
+          expr: |
+            histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{namespace="bookshelf"}[5m])) by (le)) > 0.5
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "p95 latency above 500ms"
+        - alert: PodRestarting
+          expr: increase(kube_pod_container_status_restarts_total{namespace="bookshelf"}[15m]) > 3
+          labels:
+            severity: warning
+          annotations:
+            summary: "Pod {{ $labels.pod }} restarted more than 3 times in 15 min"

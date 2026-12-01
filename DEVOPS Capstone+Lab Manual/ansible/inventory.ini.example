@@ -1,0 +1,7 @@
+# copy to inventory.ini and put the IP from "terraform output server_public_ip"
+[bookshelf]
+server1 ansible_host=13.233.10.20
+
+[bookshelf:vars]
+ansible_user=ubuntu
+ansible_ssh_private_key_file=~/.ssh/bookshelf-key.pem

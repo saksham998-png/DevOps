@@ -1,0 +1,23 @@
+# only the app pods and the backup job are allowed to talk to postgres.
+# note: minikube needs a CNI that supports policies -> minikube start --cni=calico
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-allow-app
+  namespace: bookshelf
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: bookshelf
+        - podSelector:
+            matchLabels:
+              role: backup
+      ports:
+        - protocol: TCP
+          port: 5432

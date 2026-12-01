@@ -1,0 +1,43 @@
+# helm values for kube-prometheus-stack
+# helm install monitoring prometheus-community/kube-prometheus-stack -n monitoring --create-namespace -f monitoring/prometheus-values.yaml
+grafana:
+  adminPassword: admin123   # change after first login
+  service:
+    type: NodePort
+    nodePort: 32000
+  additionalDataSources:
+    - name: Loki
+      type: loki
+      uid: loki
+      url: http://loki.logging.svc.cluster.local:3100
+      access: proxy
+
+prometheus:
+  service:
+    type: NodePort
+    nodePort: 32090
+  prometheusSpec:
+    retention: 7d
+    # pick up ServiceMonitors / rules from any namespace
+    serviceMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+
+alertmanager:
+  config:
+    route:
+      receiver: email
+      group_by: ["alertname"]
+      group_wait: 30s
+      repeat_interval: 4h
+      routes:
+        - matchers: ['severity="critical"']
+          receiver: email
+          repeat_interval: 1h
+    receivers:
+      - name: email
+        email_configs:
+          - to: team@example.com
+            from: alerts@example.com
+            smarthost: smtp.gmail.com:587
+            auth_username: alerts@example.com
+            auth_password: app-password-here

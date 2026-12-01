@@ -1,0 +1,39 @@
+# main service - users always hit this one.
+# blue-green switch = change spec.selector.version (see scripts/switch.sh)
+apiVersion: v1
+kind: Service
+metadata:
+  name: bookshelf
+  namespace: bookshelf
+  labels:
+    app: bookshelf
+spec:
+  type: NodePort
+  selector:
+    app: bookshelf
+    version: blue
+  ports:
+    - name: http
+      port: 80
+      targetPort: 5000
+      nodePort: 30080
+---
+# preview service - points to the idle colour so the new version
+# can be tested before it gets real traffic
+apiVersion: v1
+kind: Service
+metadata:
+  name: bookshelf-preview
+  namespace: bookshelf
+  labels:
+    app: bookshelf
+spec:
+  type: NodePort
+  selector:
+    app: bookshelf
+    version: green
+  ports:
+    - name: http
+      port: 80
+      targetPort: 5000
+      nodePort: 30081

@@ -1,0 +1,32 @@
+$ pytest -v --cov=app
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.2.0, pluggy-1.7.0 -- C:\Users\SAKSHA~1\AppData\Local\Temp\claude\c3d2d5ade4c2e2c8\89dcc9e0-ee49-4a3d-bc37-6ffaa4d7b4e7\scratchpad\venv\Scripts\python.exe
+configfile: pytest.ini
+testpaths: app/tests
+plugins: platformdirs-4.14.9, cov-7.1.0
+collecting ... collected 12 items
+
+app/tests/test_app.py::test_health PASSED                                [  8%]
+app/tests/test_app.py::test_ready PASSED                                 [ 16%]
+app/tests/test_app.py::test_version PASSED                               [ 25%]
+app/tests/test_app.py::test_add_and_list_books PASSED                    [ 33%]
+app/tests/test_app.py::test_add_book_missing_fields PASSED               [ 41%]
+app/tests/test_app.py::test_get_missing_book PASSED                      [ 50%]
+app/tests/test_app.py::test_issue_and_return PASSED                      [ 58%]
+app/tests/test_app.py::test_issue_needs_student PASSED                   [ 66%]
+app/tests/test_app.py::test_return_not_issued PASSED                     [ 75%]
+app/tests/test_app.py::test_delete_book PASSED                           [ 83%]
+app/tests/test_app.py::test_home_page PASSED                             [ 91%]
+app/tests/test_app.py::test_metrics PASSED                               [100%]
+
+=============================== tests coverage ================================
+______________ coverage: platform win32, python 3.12.10-final-0 _______________
+
+Name                    Stmts   Miss  Cover
+-------------------------------------------
+app\app.py                163     24    85%
+app\tests\conftest.py      15      0   100%
+app\tests\test_app.py      58      0   100%
+-------------------------------------------
+TOTAL                     236     24    90%
+============================= 12 passed in 0.49s ==============================
